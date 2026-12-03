@@ -11,6 +11,7 @@ export interface CommissionRecord {
   percentual: number;
   premio: number;
   comissao: number;
+  parcela?: string;
 }
 
 export interface GroupedRecord extends CommissionRecord {
@@ -34,13 +35,19 @@ function dateKey(d: string): number {
 }
 
 /** Soma prêmio e comissão das linhas do mesmo produto, mesma apólice e mesmo %; ordena por data crescente. */
-export function groupCommissions(records: CommissionRecord[]): Map<string, GroupedRecord[]> {
+export function groupCommissions(records: CommissionRecord[], insurer?: Insurer): Map<string, GroupedRecord[]> {
   const byProduct = new Map<string, Map<string, GroupedRecord>>();
   for (const r of records) {
+    if (insurer === "prudential" && !tidy(r.parcela)) {
+      throw new Error("Parcela não encontrada no extrato Prudential. É necessário informar a parcela para agrupar com segurança.");
+    }
     const produto = r.produto || "OUTROS";
-    let groups = byProduct.get(produto);
-    if (!groups) byProduct.set(produto, (groups = new Map()));
-    const key = `${r.apolice}|${round2(r.percentual)}`;
+    const sheet = insurer === "prudential" ? "Prudential" : produto;
+    let groups = byProduct.get(sheet);
+    if (!groups) byProduct.set(sheet, (groups = new Map()));
+    const key = insurer === "prudential"
+      ? JSON.stringify([tidy(r.parcela), r.apolice, tidy(r.nome), r.percentual])
+      : `${r.apolice}|${round2(r.percentual)}`;
     const g = groups.get(key);
     if (!g) {
       groups.set(key, { ...r, produto, lancamentos: 1 });
@@ -48,6 +55,9 @@ export function groupCommissions(records: CommissionRecord[]): Map<string, Group
       g.premio = round2(g.premio + r.premio);
       g.comissao = round2(g.comissao + r.comissao);
       g.lancamentos++;
+      if (insurer === "prudential") {
+        g.produto = [...new Set([...g.produto.split(" / "), produto])].join(" / ");
+      }
       if (dateKey(r.data) < dateKey(g.data)) g.data = r.data;
     }
   }
@@ -111,7 +121,7 @@ const PRUDENTIAL_RAMOS: Record<string, string> = {
 };
 const NUM = String.raw`-?[\d.]+,\d{2}`;
 const PRU_LINE = new RegExp(
-  String.raw`^(\d{2}/\d{2}/\d{4})\s+\d+\s+(\d+)\s+(\D+?)\s+(\d{8,})\s+\d+\s+\d+\s+(.*?)\s*(${NUM})\s+(${NUM})\s+(${NUM})$`,
+  String.raw`^(\d{2}/\d{2}/\d{4})\s+\d+\s+(\d+)\s+(\D+?)\s+(\d{8,})\s+\d+\s+(\d+)\s+(.*?)\s*(${NUM})\s+(${NUM})\s+(${NUM})$`,
 );
 
 export function parsePrudentialLines(lines: string[]): CommissionRecord[] {
@@ -119,14 +129,17 @@ export function parsePrudentialLines(lines: string[]): CommissionRecord[] {
   for (const line of lines) {
     const m = tidy(line).match(PRU_LINE);
     if (!m) continue;
+    const [, data, ramo, produto, apolice, parcela, nome, premio, percentual, comissao] = m;
+    if (!data || !ramo || !produto || !apolice || !parcela || nome === undefined) continue;
     out.push({
-      data: m[1]!,
-      apolice: m[4]!,
-      nome: tidy(m[5]!.replace(/Pagamento.*$|Estorno.*$/i, "")),
-      produto: PRUDENTIAL_RAMOS[m[2]!] ?? tidy(m[3]),
-      premio: parseMoney(m[6]),
-      percentual: parseMoney(m[7]),
-      comissao: parseMoney(m[8]),
+      data,
+      apolice,
+      parcela,
+      nome: tidy(nome.replace(/Pagamento.*$|Estorno.*$/i, "")),
+      produto: PRUDENTIAL_RAMOS[ramo] ?? tidy(produto),
+      premio: parseMoney(premio),
+      percentual: parseMoney(percentual),
+      comissao: parseMoney(comissao),
     });
   }
   return out;
@@ -178,7 +191,9 @@ export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): Commi
     for (const r of aoa) allLines.push(r.map((c) => (typeof c === "number" && !Number.isInteger(c) ? c.toFixed(2).replace(".", ",") : tidy(c))).filter(Boolean).join(" "));
     const hi = aoa.findIndex((r) => r.some((h) => /APOLICE|TITULO|CERTIFICADO/.test(norm(h))) && r.some((h) => /COMISS|REMUNERA/.test(norm(h))));
     if (hi < 0) continue;
-    const head = aoa[hi]!.map(norm);
+    const headerRow = aoa[hi];
+    if (!headerRow) continue;
+    const head = headerRow.map(norm);
     const find = (...res: RegExp[]) => { for (const re of res) { const i = head.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
     const cApol = find(/APOLICE|TITULO|CERTIFICADO/);
     const cNome = find(/^NOME|SEGURADO|RAZAO|CLIENTE/);
@@ -187,7 +202,11 @@ export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): Commi
     const cPerc = find(/%|PERC|TAXA/);
     const cPremio = find(/PREMIO/, /BASE/);
     const cCom = find(/VALOR\s*(DA\s*)?(COMISS|REMUNERA)|VL_?(COMISS|REMUNERA)/, /^(COMISSAO|REMUNERACAO)$/);
+    const cParcela = find(/PARCELA/);
     if (cApol < 0 || cCom < 0) continue;
+    if (insurer === "prudential" && cParcela < 0) {
+      throw new Error(`Coluna de parcela não encontrada na aba ${name}. Não é possível agrupar a Prudential com segurança.`);
+    }
     for (const [ri, r] of aoa.entries()) {
       if (ri <= hi) continue;
       const apolice = tidy(r[cApol]);
@@ -202,6 +221,7 @@ export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): Commi
         percentual: typeof raw === "number" && (/%/.test(fmt) || (raw > 0 && raw < 1)) ? round2(raw * 100) : parseMoney(raw),
         premio: cPremio >= 0 ? parseMoney(r[cPremio]) : 0,
         comissao: parseMoney(r[cCom]),
+        ...(insurer === "prudential" ? { parcela: tidy(r[cParcela]) } : {}),
       });
     }
   }
@@ -209,14 +229,15 @@ export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): Commi
   return insurer === "prudential" ? parsePrudentialLines(allLines) : parseSulAmericaLines(allLines);
 }
 
-export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>): XLSX.WorkBook {
+export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>, insurer?: Insurer): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const used = new Set<string>();
   const header = ["Data", "Apólice", "Nome", "Produto", "% Comissão", "Prêmio (R$)", "Valor Comissão (R$)", "Qtd. lançamentos"];
+  if (insurer === "prudential") header.push("Parcela");
   for (const produto of [...grouped.keys()].sort((a, b) => a.localeCompare(b, "pt-BR"))) {
     const rows = grouped.get(produto);
     if (!rows) continue;
-    const body = rows.map((r) => [r.data, r.apolice, r.nome, r.produto, r.percentual / 100, r.premio, r.comissao, r.lancamentos]);
+    const body = rows.map((r) => [r.data, r.apolice, r.nome, r.produto, r.percentual / 100, r.premio, r.comissao, r.lancamentos, ...(insurer === "prudential" ? [r.parcela ?? ""] : [])]);
     const total = ["TOTAL", "", "", "", "", round2(rows.reduce((s, r) => s + r.premio, 0)), round2(rows.reduce((s, r) => s + r.comissao, 0)), rows.reduce((s, r) => s + r.lancamentos, 0)];
     const ws = XLSX.utils.aoa_to_sheet([header, ...body, total]);
     for (let r = 1; r <= body.length; r++) {
@@ -231,6 +252,7 @@ export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>): XLS
       }
     }
     ws["!cols"] = [{ wch: 12 }, { wch: 18 }, { wch: 40 }, { wch: 20 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 10 }];
+    if (insurer === "prudential") ws["!cols"].push({ wch: 12 });
     XLSX.utils.book_append_sheet(wb, ws, safeSheetName(produto, used));
   }
   return wb;
@@ -257,8 +279,8 @@ export async function convertInsurerFile(file: File, insurer: Insurer): Promise<
     records = insurer === "prudential" ? parsePrudentialLines(lines) : parseSulAmericaLines(lines);
   }
   if (!records.length) throw new Error(`Nenhum lançamento da ${INSURER_LABEL[insurer]} foi encontrado neste arquivo.`);
-  const grouped = groupCommissions(records);
-  const buf = XLSX.write(buildInsurerWorkbook(grouped), { type: "array", bookType: "xlsx" });
+  const grouped = groupCommissions(records, insurer);
+  const buf = XLSX.write(buildInsurerWorkbook(grouped, insurer), { type: "array", bookType: "xlsx" });
   const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const rows = [...grouped.values()].reduce((s, g) => s + g.length, 0);
   return {

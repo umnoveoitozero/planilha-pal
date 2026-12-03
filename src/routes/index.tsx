@@ -321,6 +321,12 @@ function RulesList({ mode }: { mode: Mode }) {
         "Mantém dados, colunas e abas originais",
         "Gera um arquivo .xml (Planilha XML do Excel) para baixar",
       ]
+    : mode === "prudential"
+    ? [
+        "Soma prêmio e comissão quando parcela, apólice, nome e % de comissão são iguais, independentemente do ramo",
+        "Ordena por data (crescente)",
+        "Gera uma única aba com todos os ramos e identifica a parcela",
+      ]
     : isInsurer(mode)
     ? [
         "Lê apólice, nome, produto, data, prêmio, % e valor de comissão de cada lançamento",

@@ -1,7 +1,7 @@
 import { describe, it as test } from "node:test";
-import { deepStrictEqual, strictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual, throws } from "node:assert";
 import * as XLSX from "xlsx";
-import { buildInsurerWorkbook, groupCommissions, parseBradescoWorkbook, parsePrudentialLines, type CommissionRecord } from "./insurer-converter";
+import { buildInsurerWorkbook, groupCommissions, parseBradescoWorkbook, parseGenericWorkbook, parsePrudentialLines, type CommissionRecord } from "./insurer-converter";
 
 const rec = (o: Partial<CommissionRecord>): CommissionRecord => ({
   data: "10/10/2026", apolice: "1", nome: "A", produto: "VIDA", percentual: 20, premio: 100, comissao: 20, ...o,
@@ -37,19 +37,21 @@ test("Bradesco lê % Comissão variável e preserva 0% explícito", () => {
 
 describe("Seguradoras: agrupamento por apólice e %", () => {
   test("soma prêmio e comissão da mesma apólice com o mesmo %", () => {
-    const g = groupCommissions([rec({}), rec({ premio: 50, comissao: 10 })]).get("VIDA")!;
+    const g = groupCommissions([rec({}), rec({ premio: 50, comissao: 10 })]).get("VIDA");
+    if (!g?.[0]) throw new Error("Grupo VIDA ausente");
     strictEqual(g.length, 1);
-    strictEqual(g[0]!.premio, 150);
-    strictEqual(g[0]!.comissao, 30);
+    strictEqual(g[0].premio, 150);
+    strictEqual(g[0].comissao, 30);
   });
   test("não soma quando o % é diferente", () => {
-    strictEqual(groupCommissions([rec({}), rec({ percentual: 25 })]).get("VIDA")!.length, 2);
+    strictEqual(groupCommissions([rec({}), rec({ percentual: 25 })]).get("VIDA")?.length, 2);
   });
   test("separa por produto", () => {
     deepStrictEqual([...groupCommissions([rec({}), rec({ produto: "AUTO" })]).keys()].sort(), ["AUTO", "VIDA"]);
   });
   test("ordena por data crescente", () => {
-    const g = groupCommissions([rec({ apolice: "2", data: "20/10/2026" }), rec({ apolice: "3", data: "05/10/2026" })]).get("VIDA")!;
+    const g = groupCommissions([rec({ apolice: "2", data: "20/10/2026" }), rec({ apolice: "3", data: "05/10/2026" })]).get("VIDA");
+    if (!g) throw new Error("Grupo VIDA ausente");
     deepStrictEqual(g.map((r) => r.data), ["05/10/2026", "20/10/2026"]);
   });
 });
@@ -58,5 +60,53 @@ test("Prudential: lê uma linha do extrato", () => {
   const [r] = parsePrudentialLines([
     "15/10/2026 34169190 93 VIDA 1099300051519 9 9 TROPICAL Pagamento de Comissão 5.827,16 15,00 874,07",
   ]);
-  deepStrictEqual(r, { data: "15/10/2026", apolice: "1099300051519", nome: "TROPICAL", produto: "VIDA", premio: 5827.16, percentual: 15, comissao: 874.07 });
+  deepStrictEqual(r, { data: "15/10/2026", apolice: "1099300051519", parcela: "9", nome: "TROPICAL", produto: "VIDA", premio: 5827.16, percentual: 15, comissao: 874.07 });
+});
+
+describe("Prudential: parcela, apólice, nome e percentual, sem separar ramos", () => {
+  const base = rec({ parcela: "5" });
+  test("soma prêmio e comissão entre ramos e exporta uma única aba", () => {
+    const grouped = groupCommissions([base, rec({ parcela: "5", produto: "ACIDENTES PESSOAIS", premio: 50, comissao: 10 })], "prudential");
+    deepStrictEqual([...grouped.keys()], ["Prudential"]);
+    const rows = grouped.get("Prudential");
+    strictEqual(rows?.length, 1);
+    strictEqual(rows?.[0]?.premio, 150);
+    strictEqual(rows?.[0]?.comissao, 30);
+    strictEqual(rows?.[0]?.lancamentos, 2);
+    const wb = buildInsurerWorkbook(grouped, "prudential");
+    deepStrictEqual(wb.SheetNames, ["Prudential"]);
+    strictEqual(wb.Sheets["Prudential"]?.["I2"]?.v, "5");
+    strictEqual(wb.Sheets["Prudential"]?.["E2"]?.v, 0.2);
+  });
+  for (const [field, value] of [["parcela", "6"], ["apolice", "2"], ["nome", "B"], ["percentual", 25]] as const) {
+    test(`não soma quando ${field} difere`, () => {
+      const grouped = groupCommissions([base, { ...base, [field]: value }], "prudential");
+      strictEqual(grouped.get("Prudential")?.length, 2);
+    });
+  }
+  test("mantém datas em ordem crescente na aba única", () => {
+    const grouped = groupCommissions([{ ...base, data: "20/10/2026" }, { ...base, parcela: "6", data: "05/10/2026" }], "prudential");
+    deepStrictEqual(grouped.get("Prudential")?.map((r) => r.data), ["05/10/2026", "20/10/2026"]);
+  });
+  test("PDF captura parcela, não endosso", () => {
+    const [row] = parsePrudentialLines(["09/10/2026 34168146 93 VIDA 1099300044622 17 15 PCS Pagamento de Comissão 56,39 30,00 16,92"]);
+    strictEqual(row?.parcela, "15");
+  });
+  test("Excel preserva parcelas distintas", () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ["Data", "Apólice", "Nome", "Ramo", "Nº Parcela", "% Comissão", "Prêmio", "Valor Comissão"],
+      ["10/10/2026", "1", "A", 93, 5, 20, 100, 20],
+      ["10/10/2026", "1", "A", 82, 5, 20, 50, 10],
+      ["10/10/2026", "1", "A", 93, 6, 20, 100, 20],
+    ]), "Extrato");
+    const parsed = parseGenericWorkbook(wb, "prudential");
+    deepStrictEqual(parsed.map((r) => r.parcela), ["5", "5", "6"]);
+    const grouped = groupCommissions(parsed, "prudential").get("Prudential");
+    strictEqual(grouped?.length, 2);
+    strictEqual(grouped?.[0]?.comissao, 30);
+  });
+  test("não agrupa quando a parcela está ausente", () => {
+    throws(() => groupCommissions([rec({})], "prudential"), /Parcela não encontrada/);
+  });
 });
