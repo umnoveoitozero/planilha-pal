@@ -157,6 +157,58 @@ function safeSheetName(name: string, used: Set<string>): string {
   return n;
 }
 
+/* ---------- Planilha genérica (Sul America / Prudential em Excel) ---------- */
+const norm = (v: unknown) => tidy(v).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+
+function excelDate(v: unknown): string {
+  if (typeof v === "number" && v > 20000 && v < 80000) {
+    const d = new Date(Math.round((v - 25569) * 86400000));
+    return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}`;
+  }
+  return tidy(v).match(/\d{1,2}\/\d{1,2}\/\d{4}/)?.[0] ?? tidy(v);
+}
+
+export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): CommissionRecord[] {
+  const out: CommissionRecord[] = [];
+  const allLines: string[] = [];
+  for (const name of wb.SheetNames) {
+    const sheet = wb.Sheets[name];
+    if (!sheet) continue;
+    const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "", raw: true });
+    for (const r of aoa) allLines.push(r.map((c) => (typeof c === "number" && !Number.isInteger(c) ? c.toFixed(2).replace(".", ",") : tidy(c))).filter(Boolean).join(" "));
+    const hi = aoa.findIndex((r) => r.some((h) => /APOLICE|TITULO|CERTIFICADO/.test(norm(h))) && r.some((h) => /COMISS|REMUNERA/.test(norm(h))));
+    if (hi < 0) continue;
+    const head = aoa[hi]!.map(norm);
+    const find = (...res: RegExp[]) => { for (const re of res) { const i = head.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
+    const cApol = find(/APOLICE|TITULO|CERTIFICADO/);
+    const cNome = find(/^NOME|SEGURADO|RAZAO|CLIENTE/);
+    const cProd = find(/PRODUTO|RAMO/);
+    const cData = find(/DATA\s*(DE\s*)?PAG/, /^DATA|DT_?/);
+    const cPerc = find(/%|PERC|TAXA/);
+    const cPremio = find(/PREMIO/, /BASE/);
+    const cCom = find(/VALOR\s*(DA\s*)?(COMISS|REMUNERA)|VL_?(COMISS|REMUNERA)/, /^(COMISSAO|REMUNERACAO)$/);
+    if (cApol < 0 || cCom < 0) continue;
+    for (const [ri, r] of aoa.entries()) {
+      if (ri <= hi) continue;
+      const apolice = tidy(r[cApol]);
+      if (!apolice || /TOTAL/i.test(apolice)) continue;
+      const raw = cPerc >= 0 ? r[cPerc] : 0;
+      const fmt = cPerc >= 0 ? sheet[XLSX.utils.encode_cell({ r: ri, c: cPerc })]?.z ?? "" : "";
+      out.push({
+        data: cData >= 0 ? excelDate(r[cData]) : "",
+        apolice,
+        nome: cNome >= 0 ? tidy(r[cNome]) : "",
+        produto: (cProd >= 0 ? (insurer === "prudential" ? PRUDENTIAL_RAMOS[tidy(r[cProd])] ?? tidy(r[cProd]) : tidy(r[cProd])) : "").toUpperCase() || name.toUpperCase(),
+        percentual: typeof raw === "number" && (/%/.test(fmt) || (raw > 0 && raw < 1)) ? round2(raw * 100) : parseMoney(raw),
+        premio: cPremio >= 0 ? parseMoney(r[cPremio]) : 0,
+        comissao: parseMoney(r[cCom]),
+      });
+    }
+  }
+  if (out.length) return out;
+  return insurer === "prudential" ? parsePrudentialLines(allLines) : parseSulAmericaLines(allLines);
+}
+
 export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const used = new Set<string>();
@@ -197,7 +249,10 @@ export async function convertInsurerFile(file: File, insurer: Insurer): Promise<
     if (isPdf) throw new Error("Para a Bradesco, envie o arquivo massivo em Excel (.xls ou .xlsx).");
     records = parseBradescoWorkbook(XLSX.read(await file.arrayBuffer(), { type: "array", raw: true }));
   } else {
-    if (!isPdf) throw new Error(`Para a ${INSURER_LABEL[insurer]}, envie o extrato em PDF.`);
+  } else if (!isPdf) {
+    if (!/\.xlsx?$/i.test(file.name)) throw new Error(`Para a ${INSURER_LABEL[insurer]}, envie o extrato em PDF, .xls ou .xlsx.`);
+    records = parseGenericWorkbook(XLSX.read(await file.arrayBuffer(), { type: "array", raw: true }), insurer);
+  } else {
     const { pdfToLines } = await import("./pdf-text");
     const lines = await pdfToLines(file);
     records = insurer === "prudential" ? parsePrudentialLines(lines) : parseSulAmericaLines(lines);
@@ -212,6 +267,24 @@ export async function convertInsurerFile(file: File, insurer: Insurer): Promise<
     unmatched: null,
     consolidated: { blob, rows, filename: `${file.name.replace(/\.[^.]+$/, "")}_por_apolice.xlsx` },
     totalRows: records.length,
+    totalFiliais: 0,
+  };
+}
+
+/* ---------- Allianz: .xls/.xlsx -> XML (Planilha XML 2003 do Excel) ---------- */
+export async function convertAllianzFile(file: File): Promise<ConversionResult> {
+  if (!/\.xlsx?$/i.test(file.name)) throw new Error("Para a Allianz, envie a planilha em .xls ou .xlsx.");
+  const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
+  const xml = XLSX.write(wb, { type: "string", bookType: "xlml" }) as string;
+  const rows = wb.SheetNames.reduce((s, n) => {
+    const ws = wb.Sheets[n];
+    return s + (ws ? XLSX.utils.sheet_to_json(ws).length : 0);
+  }, 0);
+  return {
+    files: [],
+    unmatched: null,
+    consolidated: { blob: new Blob([xml], { type: "application/xml" }), rows, filename: `${file.name.replace(/\.[^.]+$/, "")}.xml` },
+    totalRows: rows,
     totalFiliais: 0,
   };
 }

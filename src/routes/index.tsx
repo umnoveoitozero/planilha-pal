@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Sparkles, Loader2, AlertCircle, ArrowRight, FileText, Receipt, Building2, Calculator, Shield, HeartPulse, Landmark } from "lucide-react";
+import { Sparkles, Loader2, AlertCircle, ArrowRight, FileText, Receipt, Building2, Calculator, Shield, HeartPulse, Landmark, FileCode } from "lucide-react";
 import { FileDropzone } from "@/components/FileDropzone";
 import { ResultsPanel } from "@/components/ResultsPanel";
 import {
@@ -15,10 +15,10 @@ import {
   convertCoparticipacaoOficialFile,
 } from "@/lib/coparticipacao-oficial-converter";
 import { convertMagFile } from "@/lib/mag-converter";
-import { convertInsurerFile, INSURER_LABEL, type Insurer } from "@/lib/insurer-converter";
+import { convertInsurerFile, convertAllianzFile, INSURER_LABEL, type Insurer } from "@/lib/insurer-converter";
 import logoBhr from "@/assets/logo-bhr.png";
 
-type Mode = "coparticipacao" | "faturamento" | "coparticipacao-oficial" | "mag" | Insurer;
+type Mode = "coparticipacao" | "faturamento" | "coparticipacao-oficial" | "mag" | "allianz" | Insurer;
 
 const isInsurer = (m: Mode): m is Insurer => m === "bradesco" || m === "sulamerica" || m === "prudential";
 
@@ -48,7 +48,7 @@ function Index() {
   const [result, setResult] = useState<ConversionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const singleFile = mode === "mag" || isInsurer(mode);
+  const singleFile = mode === "mag" || mode === "allianz" || isInsurer(mode);
   const canProcess = !!mainFile && (singleFile || !!codigosFile) && !processing;
 
   const handleProcess = async () => {
@@ -57,7 +57,9 @@ function Index() {
     setError(null);
     try {
       let res: ConversionResult;
-      if (isInsurer(mode)) {
+      if (mode === "allianz") {
+        res = await convertAllianzFile(mainFile);
+      } else if (isInsurer(mode)) {
         res = await convertInsurerFile(mainFile, mode);
       } else if (mode === "mag") {
         res = await convertMagFile(mainFile);
@@ -175,6 +177,12 @@ function Index() {
               icon={<Landmark className="h-4 w-4" />}
               label="Prudential"
             />
+            <TabButton
+              active={mode === "allianz"}
+              onClick={() => switchMode("allianz")}
+              icon={<FileCode className="h-4 w-4" />}
+              label="Allianz"
+            />
           </div>
         </div>
 
@@ -189,7 +197,9 @@ function Index() {
             >
               <FileDropzone
                 label={
-                  isInsurer(mode)
+                  mode === "allianz"
+                    ? "1. Planilha Allianz"
+                    : isInsurer(mode)
                     ? `1. Extrato ${INSURER_LABEL[mode]}`
                     : isMag
                     ? "1. Extrato MAG"
@@ -200,15 +210,15 @@ function Index() {
                       : "1. Planilha principal (Coparticipação)"
                 }
                 description={
-                  mode === "bradesco"
-                    ? "Arquivo massivo em .xls ou .xlsx"
+                  mode === "bradesco" || mode === "allianz"
+                    ? mode === "allianz" ? "Planilha .xls ou .xlsx (será convertida para .xml)" : "Arquivo massivo em .xls ou .xlsx"
                     : isInsurer(mode)
-                      ? "Extrato em PDF"
+                      ? "Extrato em PDF, .xls ou .xlsx"
                       : isMag
                         ? "Aceita .csv, .xlsx ou .xls"
                         : "Aceita .xlsx ou .xls"
                 }
-                accept={mode === "bradesco" ? ".xls,.xlsx" : isInsurer(mode) ? ".pdf" : undefined}
+                accept={mode === "bradesco" || mode === "allianz" ? ".xls,.xlsx" : isInsurer(mode) ? ".pdf,.xls,.xlsx" : undefined}
                 file={mainFile}
                 onFile={setMainFile}
                 accent="primary"
@@ -305,7 +315,13 @@ function TabButton({
 }
 
 function RulesList({ mode }: { mode: Mode }) {
-  const rules = isInsurer(mode)
+  const rules = mode === "allianz"
+    ? [
+        "Lê todas as abas da planilha .xls ou .xlsx",
+        "Mantém dados, colunas e abas originais",
+        "Gera um arquivo .xml (Planilha XML do Excel) para baixar",
+      ]
+    : isInsurer(mode)
     ? [
         "Lê apólice, nome, produto, data, prêmio, % e valor de comissão de cada lançamento",
         "Soma prêmio e comissão quando a apólice e o % de comissão são iguais",
