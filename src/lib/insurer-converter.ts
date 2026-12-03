@@ -248,7 +248,6 @@ export async function convertInsurerFile(file: File, insurer: Insurer): Promise<
   if (insurer === "bradesco") {
     if (isPdf) throw new Error("Para a Bradesco, envie o arquivo massivo em Excel (.xls ou .xlsx).");
     records = parseBradescoWorkbook(XLSX.read(await file.arrayBuffer(), { type: "array", raw: true }));
-  } else {
   } else if (!isPdf) {
     if (!/\.xlsx?$/i.test(file.name)) throw new Error(`Para a ${INSURER_LABEL[insurer]}, envie o extrato em PDF, .xls ou .xlsx.`);
     records = parseGenericWorkbook(XLSX.read(await file.arrayBuffer(), { type: "array", raw: true }), insurer);
