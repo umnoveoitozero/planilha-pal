@@ -84,6 +84,11 @@ describe("Prudential: parcela, apólice, nome e percentual, sem separar ramos", 
       strictEqual(grouped.get("Prudential")?.length, 2);
     });
   }
+  test("soma quando o Nome é só a descrição do ramo", () => {
+    const g = groupCommissions([rec({ parcela: "29", nome: "VIDA" }), rec({ parcela: "29", nome: "ACIDENTES PESSOAIS", produto: "ACIDENTES PESSOAIS", premio: 31.93, comissao: 9.58 })], "prudential").get("Prudential");
+    strictEqual(g?.length, 1);
+    strictEqual(g?.[0]?.comissao, 29.58);
+  });
   test("mantém datas em ordem crescente na aba única", () => {
     const grouped = groupCommissions([{ ...base, data: "20/10/2026" }, { ...base, parcela: "6", data: "05/10/2026" }], "prudential");
     deepStrictEqual(grouped.get("Prudential")?.map((r) => r.data), ["05/10/2026", "20/10/2026"]);

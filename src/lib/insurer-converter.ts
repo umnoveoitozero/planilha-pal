@@ -34,6 +34,14 @@ function dateKey(d: string): number {
   return m ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : Infinity;
 }
 
+const RAMO_NAME = /^(VIDA|ACIDENTES PESSOAIS|DOENCAS? GRAVES|EVENTOS ALEATORIOS)\b/;
+/** Na Prudential o campo "Nome" às vezes traz a descrição do ramo; nesse caso não diferencia o agrupamento. */
+function prudentialNameKey(nome: string, produto: string): string {
+  const n = tidy(nome).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  const p = tidy(produto).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  return !n || RAMO_NAME.test(n) || (p && n.startsWith(p)) ? "" : n;
+}
+
 /** Soma prêmio e comissão das linhas do mesmo produto, mesma apólice e mesmo %; ordena por data crescente. */
 export function groupCommissions(records: CommissionRecord[], insurer?: Insurer): Map<string, GroupedRecord[]> {
   const byProduct = new Map<string, Map<string, GroupedRecord>>();
@@ -46,7 +54,7 @@ export function groupCommissions(records: CommissionRecord[], insurer?: Insurer)
     let groups = byProduct.get(sheet);
     if (!groups) byProduct.set(sheet, (groups = new Map()));
     const key = insurer === "prudential"
-      ? JSON.stringify([tidy(r.parcela), r.apolice, tidy(r.nome), r.percentual])
+      ? JSON.stringify([tidy(r.parcela), r.apolice, prudentialNameKey(r.nome, produto), round2(r.percentual)])
       : `${r.apolice}|${round2(r.percentual)}`;
     const g = groups.get(key);
     if (!g) {
@@ -57,6 +65,7 @@ export function groupCommissions(records: CommissionRecord[], insurer?: Insurer)
       g.lancamentos++;
       if (insurer === "prudential") {
         g.produto = [...new Set([...g.produto.split(" / "), produto])].join(" / ");
+        g.nome = [...new Set([...g.nome.split(" / "), tidy(r.nome)])].filter(Boolean).join(" / ");
       }
       if (dateKey(r.data) < dateKey(g.data)) g.data = r.data;
     }
