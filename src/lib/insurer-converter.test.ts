@@ -19,11 +19,30 @@ test("exporta 20% e 25% sem juntar percentuais diferentes da mesma apólice", ()
   strictEqual(ws["H2"]?.v, 2);
 });
 
-test("Bradesco identifica as parcelas somadas", () => {
-  const g = groupCommissions([rec({ parcela: "7" }), rec({ parcela: "8", premio: 50, comissao: 10 })], "bradesco");
+test("Bradesco soma apenas parcelas iguais e identifica a parcela", () => {
+  const g = groupCommissions([rec({ parcela: "7" }), rec({ parcela: "7", premio: 50, comissao: 10 }), rec({ parcela: "8", premio: 80, comissao: 16 })], "bradesco");
   const ws = buildInsurerWorkbook(g, "bradesco").Sheets["VIDA"];
   strictEqual(ws?.["I1"]?.v, "Parcela");
-  strictEqual(ws?.["I2"]?.v, "7 / 8");
+  strictEqual(g.get("VIDA")?.length, 2);
+  strictEqual(ws?.["I2"]?.v, "7");
+  strictEqual(ws?.["F2"]?.v, 150);
+  strictEqual(ws?.["G2"]?.v, 30);
+  strictEqual(ws?.["H2"]?.v, 2);
+  strictEqual(ws?.["I3"]?.v, "8");
+  strictEqual(ws?.["F3"]?.v, 80);
+  strictEqual(ws?.["G3"]?.v, 16);
+});
+
+for (const [field, value] of [["apolice", "2"], ["percentual", 25], ["produto", "AUTO"]] as const) {
+  test(`Bradesco mantém separado quando ${field} difere, mesmo com parcela igual`, () => {
+    const base = rec({ parcela: "7" });
+    const grouped = groupCommissions([base, { ...base, [field]: value }], "bradesco");
+    strictEqual([...grouped.values()].flat().length, 2);
+  });
+}
+
+test("Bradesco não soma parcelas ausentes", () => {
+  throws(() => groupCommissions([rec({}), rec({})], "bradesco"), /Parcela não encontrada/);
 });
 
 test("Bradesco lê % Comissão variável e preserva 0% explícito", () => {

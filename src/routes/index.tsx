@@ -330,7 +330,9 @@ function RulesList({ mode }: { mode: Mode }) {
     : isInsurer(mode)
     ? [
         "Lê apólice, nome, produto, data, prêmio, % e valor de comissão de cada lançamento",
-        "Soma prêmio e comissão quando a apólice e o % de comissão são iguais",
+        mode === "bradesco"
+          ? "Soma prêmio e comissão somente quando parcela, apólice e % de comissão são iguais"
+          : "Soma prêmio e comissão quando a apólice e o % de comissão são iguais",
         "Ordena por data (crescente)",
         "Gera uma aba para cada produto (ex.: AUTO, SAÚDE, VIDA)",
       ]

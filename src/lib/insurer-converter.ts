@@ -42,12 +42,15 @@ function prudentialNameKey(nome: string, produto: string): string {
   return !n || RAMO_NAME.test(n) || (p && n.startsWith(p)) ? "" : n;
 }
 
-/** Soma prêmio e comissão das linhas do mesmo produto, mesma apólice e mesmo %; ordena por data crescente. */
+/** Soma por produto, apólice e %; Bradesco e Prudential também exigem parcela igual. */
 export function groupCommissions(records: CommissionRecord[], insurer?: Insurer): Map<string, GroupedRecord[]> {
   const byProduct = new Map<string, Map<string, GroupedRecord>>();
   for (const r of records) {
     if (insurer === "prudential" && !tidy(r.parcela)) {
       throw new Error("Parcela não encontrada no extrato Prudential. É necessário informar a parcela para agrupar com segurança.");
+    }
+    if (insurer === "bradesco" && !tidy(r.parcela)) {
+      throw new Error("Parcela não encontrada no extrato Bradesco. É necessário informar a parcela para agrupar com segurança.");
     }
     const produto = r.produto || "OUTROS";
     const sheet = insurer === "prudential" ? "Prudential" : produto;
@@ -55,7 +58,9 @@ export function groupCommissions(records: CommissionRecord[], insurer?: Insurer)
     if (!groups) byProduct.set(sheet, (groups = new Map()));
     const key = insurer === "prudential"
       ? JSON.stringify([tidy(r.parcela), r.apolice, prudentialNameKey(r.nome, produto), round2(r.percentual)])
-      : `${r.apolice}|${round2(r.percentual)}`;
+      : insurer === "bradesco"
+        ? JSON.stringify([tidy(r.parcela), r.apolice, round2(r.percentual)])
+        : `${r.apolice}|${round2(r.percentual)}`;
     const g = groups.get(key);
     if (!g) {
       groups.set(key, { ...r, produto, lancamentos: 1 });
