@@ -205,7 +205,7 @@ export function parseGenericWorkbook(wb: XLSX.WorkBook, insurer: Insurer): Commi
     const head = headerRow.map(norm);
     const find = (...res: RegExp[]) => { for (const re of res) { const i = head.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
     const cApol = find(/APOLICE|TITULO|CERTIFICADO/);
-    const cNome = find(/^NOME|SEGURADO|RAZAO|CLIENTE/);
+    const cNome = find(/SUBESTIPULANTE|SEGURADO|RAZAO|CLIENTE/, /^NOME(?! RAMO)/);
     const cProd = find(/PRODUTO|RAMO/);
     const cData = find(/DATA\s*(DE\s*)?PAG/, /^DATA|DT_?/);
     const cPerc = find(/%|PERC|TAXA/);
