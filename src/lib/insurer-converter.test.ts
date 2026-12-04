@@ -19,6 +19,13 @@ test("exporta 20% e 25% sem juntar percentuais diferentes da mesma apólice", ()
   strictEqual(ws["H2"]?.v, 2);
 });
 
+test("Bradesco identifica as parcelas somadas", () => {
+  const g = groupCommissions([rec({ parcela: "7" }), rec({ parcela: "8", premio: 50, comissao: 10 })], "bradesco");
+  const ws = buildInsurerWorkbook(g, "bradesco").Sheets["VIDA"];
+  strictEqual(ws?.["I1"]?.v, "Parcela");
+  strictEqual(ws?.["I2"]?.v, "7 / 8");
+});
+
 test("Bradesco lê % Comissão variável e preserva 0% explícito", () => {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([

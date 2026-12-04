@@ -66,6 +66,8 @@ export function groupCommissions(records: CommissionRecord[], insurer?: Insurer)
       if (insurer === "prudential") {
         g.produto = [...new Set([...g.produto.split(" / "), produto])].join(" / ");
         g.nome = [...new Set([...g.nome.split(" / "), tidy(r.nome)])].filter(Boolean).join(" / ");
+      } else if (tidy(r.parcela)) {
+        g.parcela = [...new Set([...(g.parcela ?? "").split(" / "), tidy(r.parcela)])].filter(Boolean).join(" / ");
       }
       if (dateKey(r.data) < dateKey(g.data)) g.data = r.data;
     }
@@ -97,6 +99,7 @@ export function parseBradescoWorkbook(wb: XLSX.WorkBook): CommissionRecord[] {
     const cPremio = col(/^VL_PREMIO/);
     const cPerc = col(/^(?:%\s*(?:COMISSAO)?|(?:PERCENTUAL|PERC|COMISSAO)\s*(?:DE\s+COMISSAO|%)?)$/);
     const cValor = col(/^VALOR$/);
+    const cParc = col(/^PARCELA/);
     if (cApol < 0 || cValor < 0) continue;
     if (cPerc < 0) throw new Error(`Coluna de % de comissão não encontrada na aba ${name}. Não é possível agrupar com segurança.`);
     for (const [rowIndex, r] of aoa.entries()) {
@@ -115,6 +118,7 @@ export function parseBradescoWorkbook(wb: XLSX.WorkBook): CommissionRecord[] {
           : parseMoney(rawPercent),
         premio: sign * parseMoney(r[cPremio]),
         comissao: sign * parseMoney(r[cValor]),
+        ...(cParc >= 0 && tidy(r[cParc]) ? { parcela: tidy(r[cParc]) } : {}),
       });
     }
   }
@@ -242,11 +246,12 @@ export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>, insu
   const wb = XLSX.utils.book_new();
   const used = new Set<string>();
   const header = ["Data", "Apólice", "Nome", "Produto", "% Comissão", "Prêmio (R$)", "Valor Comissão (R$)", "Qtd. lançamentos"];
-  if (insurer === "prudential") header.push("Parcela");
+  const withParcela = insurer === "prudential" || insurer === "bradesco";
+  if (withParcela) header.push("Parcela");
   for (const produto of [...grouped.keys()].sort((a, b) => a.localeCompare(b, "pt-BR"))) {
     const rows = grouped.get(produto);
     if (!rows) continue;
-    const body = rows.map((r) => [r.data, r.apolice, r.nome, r.produto, r.percentual / 100, r.premio, r.comissao, r.lancamentos, ...(insurer === "prudential" ? [r.parcela ?? ""] : [])]);
+    const body = rows.map((r) => [r.data, r.apolice, r.nome, r.produto, r.percentual / 100, r.premio, r.comissao, r.lancamentos, ...(withParcela ? [r.parcela ?? ""] : [])]);
     const total = ["TOTAL", "", "", "", "", round2(rows.reduce((s, r) => s + r.premio, 0)), round2(rows.reduce((s, r) => s + r.comissao, 0)), rows.reduce((s, r) => s + r.lancamentos, 0)];
     const ws = XLSX.utils.aoa_to_sheet([header, ...body, total]);
     for (let r = 1; r <= body.length; r++) {
@@ -261,7 +266,7 @@ export function buildInsurerWorkbook(grouped: Map<string, GroupedRecord[]>, insu
       }
     }
     ws["!cols"] = [{ wch: 12 }, { wch: 18 }, { wch: 40 }, { wch: 20 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 10 }];
-    if (insurer === "prudential") ws["!cols"].push({ wch: 12 });
+    if (withParcela) ws["!cols"].push({ wch: 12 });
     XLSX.utils.book_append_sheet(wb, ws, safeSheetName(produto, used));
   }
   return wb;
